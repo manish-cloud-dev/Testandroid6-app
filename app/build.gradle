@@ -1,0 +1,22 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.manish.hc05'
+    compileSdk 33
+
+    defaultConfig {
+        applicationId "com.manish.hc05"
+        minSdk 23
+        targetSdk 23
+        versionCode 1
+        versionName "1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+}
