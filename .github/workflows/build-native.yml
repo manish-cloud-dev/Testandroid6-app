@@ -2,7 +2,7 @@ name: Build Native Android 6 APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main1, master1 ]
   workflow_dispatch:
 
 jobs:
