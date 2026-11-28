@@ -1,15 +1,15 @@
 plugins {
-    id 'com.android.application'
+    id 'com.android.application' version '8.2.2'
 }
 
 android {
-    namespace 'com.manish.hc05'
-    compileSdk 33
+    namespace 'com.example.rcdualstick'
+    compileSdk 34
 
     defaultConfig {
-        applicationId "com.manish.hc05"
+        applicationId "com.example.rcdualstick"
         minSdk 23
-        targetSdk 23
+        targetSdk 34
         versionCode 1
         versionName "1.0"
     }
@@ -18,5 +18,9 @@ android {
         release {
             minifyEnabled false
         }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
 }
