@@ -2,7 +2,7 @@ name: Build Native Android 6 APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main1, master1 ]
   workflow_dispatch:
 
 jobs:
@@ -22,6 +22,25 @@ jobs:
         with:
           gradle-version: '7.5.1'
 
+      - name: Generate Clean AndroidManifest.xml
+        run: |
+          mkdir -p app/src/main
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://android.com">
+              <uses-permission android:name="android.permission.BLUETOOTH" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+              <application android:label="HC05 Controller">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
       - name: Build Debug APK
         run: gradle assembleDebug
 
@@ -30,3 +49,4 @@ jobs:
         with:
           name: HC05-Android6-Native
           path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 1
