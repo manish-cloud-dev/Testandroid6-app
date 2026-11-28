@@ -1,0 +1,6 @@
+"Create a complete, minimal-file Android 6.0 (API 23) Bluetooth Classic RC controller app for an HC-05 module connected to an Arduino, along with a GitHub Actions workflow (build-apk.yml) to build the debug APK.
+Requirements:
+• UI & Controls: Landscape dark-mode UI with a top status/telemetry bar and two simultaneous multi-touch 2-way rocker pads—a vertical slider on the left thumb for Forward/Backward throttle (-255 to +255) and a horizontal slider on the right thumb for Left/Right steering (-255 to +255), auto-centering to 0 on release.
+• Communication: Connect to paired HC-05 devices via Bluetooth SPP and transmit <throttle,steering>\n packets.
+• GitHub Actions Build: Embed AndroidManifest.xml as a Base64 string inside the .yml workflow, verify and place MainActivity.java into src/main/java/com/example/rcdualstick/ before compiling, and upload the APK as an artifact.
+• Arduino Code: Provide a separate .ino sketch using SoftwareSerial to parse <throttle,steering> packets, mix them for differential motor control (L298N), and include a 500ms connection-loss failsafe."
