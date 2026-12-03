@@ -1,0 +1,79 @@
+name: Multi-Architecture Firmware CI
+
+on:
+  push:
+    branches: [ main11, master11 ]
+  pull_request:
+    branches: [ main11, master11 ]
+  workflow_dispatch:
+
+jobs:
+  build-matrix:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Arduino Uno (AVR)
+            fqbn: arduino:avr:uno
+            platform: arduino:avr
+            artifact: arduino-avr
+            url: ""
+            libs: "Servo"
+          #- name: Raspberry Pi Pico (RP2040)
+           # fqbn: rp2040:rp2040:rpipico
+            #platform: rp2040:rp2040
+           # artifact: rp2040-rp2040
+            #url: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+            #libs: ""
+          #- name: ESP32 (Xtensa)
+           # fqbn: esp32:esp32:esp32
+           # platform: esp32:esp32
+           # artifact: esp32-esp32
+           # url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+           # libs: ""
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install Core & Libraries
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config set network.connection_timeout 1800s
+          if [ -n "${{ matrix.url }}" ]; then
+            arduino-cli config add board_manager.additional_urls "${{ matrix.url }}"
+          fi
+          arduino-cli core update-index
+          for i in 1 2 3; do
+            arduino-cli core install "${{ matrix.platform }}" && break || sleep 15
+          done
+          if [ -n "${{ matrix.libs }}" ]; then
+            arduino-cli lib install "${{ matrix.libs }}"
+          fi
+        
+      - name: Cache Arduino Cores & Packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.arduino15
+          key: arduino-cores-${{ runner.os }}-${{ matrix.platform }}
+
+
+      - name: Compile Sketch (${{ matrix.name }})
+        run: |
+          mkdir -p build_output
+          arduino-cli compile \
+            --fqbn "${{ matrix.fqbn }}" \
+            --warnings all \
+            --output-dir build_output \
+            --build-property "compiler.cpp.extra_flags=-std=gnu++17" \
+            RobotFirmware
+
+      - name: Upload Compiled Firmware Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.artifact }}
+          path: build_output/*.ino.hex
