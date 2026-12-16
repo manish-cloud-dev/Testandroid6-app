@@ -223,8 +223,8 @@ void driveRobot() {
       }
 
       float error = targetYaw - currentYaw;
-      int directionSign = (currentThrottle > 0) ? 1 : -1;
-      finalSteering = constrain((int)(error * GYRO_KP * directionSign), -80, 80);
+      //int directionSign = (currentThrottle > 0) ? 1 : -1;
+      finalSteering = constrain((int)(error * GYRO_KP /* * directionSign*/), -80, 80);
     } else {
       wasDrivingStraight = false;
       targetYaw = currentYaw;
