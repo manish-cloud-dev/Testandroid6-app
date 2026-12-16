@@ -24,24 +24,16 @@ const uint8_t LEFT_MIN_REV  = 120;
 const uint8_t RIGHT_MIN_FWD = 90;
 const uint8_t RIGHT_MIN_REV = 98;
 
-// Maximum PWM limits (adjust down from 255 to cap top speed or balance drift)
+// Maximum PWM limits
 const uint8_t LEFT_MAX_PWM  = 255;
 const uint8_t RIGHT_MAX_PWM = 255;
 
 // --- STEERING SENSITIVITY SETTINGS ---
-// Scales maximum turn speed (0.4 = 40% max turn power, 1.0 = 100% full spin)
-//const float STEERING_SENSITIVITY = 0.50;
+// 0.42 caps top turn speed while responding immediately past deadzone
+const float STEERING_SENSITIVITY = 0.42;
 
-// Softens small stick movements (0.0 = linear, 0.5 = gentle center, 0.8 = very soft)
-//const float STEERING_EXPO = 0.50;
-
-// --- STEERING SENSITIVITY SETTINGS ---
-// Lowered from 0.50 to 0.35 for a gentler max turn rate
-const float STEERING_SENSITIVITY = 0.35;
-
-// Raised from 0.50 to 0.60 for even finer control near the center of the stick
-const float STEERING_EXPO = 0.60;
-
+// Lowered from 0.60 to 0.25 to eliminate the "late" response lag
+const float STEERING_EXPO = 0.25;
 
 // --- MPU6050 DRIFT CORRECTION SETTINGS ---
 const uint8_t MPU_ADDR = 0x68;
@@ -50,13 +42,12 @@ float gyroZOffset = 0.0;
 float currentYaw = 0.0;
 float targetYaw = 0.0;
 unsigned long lastGyroTime = 0;
+bool wasDrivingStraight = false;
 
-// Correction strength: Increase if it still drifts, decrease if it wobbles
-// Flip to negative (-3.5) if robot spins in circles when MPU is connected
-const float GYRO_KP = 3.5;
+// NEGATIVE value fixes the spinning-in-circles feedback loop!
+const float GYRO_KP = -2.5;
 // -----------------------------------------
 
-// Fixed buffer for fast, fragment-free serial parsing
 const uint8_t MAX_BUFFER = 16;
 char inputBuffer[MAX_BUFFER];
 uint8_t bufferIndex = 0;
@@ -83,7 +74,7 @@ void setup() {
   pinMode(IN4, OUTPUT);
 
   stopMotors();
-  initMPU(); // Checks if MPU6050 is present and calibrates it
+  initMPU();
 
   lastPacketTime = millis();
   lastGyroTime = micros();
@@ -91,7 +82,6 @@ void setup() {
 }
 
 void loop() {
-  // 1. Read incoming packets formatted as <throttle,steering>
   while (BTSerial.available() > 0) {
     char c = BTSerial.read();
 
@@ -108,49 +98,50 @@ void loop() {
       if (bufferIndex < MAX_BUFFER - 1) {
         inputBuffer[bufferIndex++] = c;
       } else {
-        receiving = false; // Discard corrupted/oversized packet
+        receiving = false;
         bufferIndex = 0;
       }
     }
   }
 
-  // 2. Safety Failsafe: stop motors once if connection drops
+  // Safety Failsafe
   if (!isStopped && (millis() - lastPacketTime > FAILSAFE_TIMEOUT)) {
     stopMotors();
     currentThrottle = 0;
     currentSteering = 0;
     isStopped = true;
+    wasDrivingStraight = false;
   }
 
-  // 3. Update Gyro & Apply Motor Drive
+  // Update Gyro & Drive
   if (!isStopped) {
     updateGyro();
     driveRobot();
   } else if (mpuConnected) {
-    // Keep tracking angle even when stopped so target stays fresh
     updateGyro();
     targetYaw = currentYaw;
+    wasDrivingStraight = false;
   }
 }
 
 void initMPU() {
   Wire.beginTransmission(MPU_ADDR);
-  Wire.write(0x6B); // PWR_MGMT_1 register
-  Wire.write(0);    // Wake up MPU6050
+  Wire.write(0x6B);
+  Wire.write(0);
   if (Wire.endTransmission() != 0) {
     mpuConnected = false;
-    Serial.println(F("MPU6050 not detected - Running standard RC mode"));
+    Serial.println(F("MPU6050 not detected - Standard RC mode"));
     return;
   }
 
   mpuConnected = true;
   Serial.println(F("MPU6050 detected - Calibrating (Keep still)..."));
-  delay(200);
+  delay(300);
 
-  // Calibrate Z-axis gyro bias (200 samples)
+  // Calibrate Z-axis gyro bias (300 samples for tighter zero-drift lock)
   long sum = 0;
   int validSamples = 0;
-  for (int i = 0; i < 200; i++) {
+  for (int i = 0; i < 300; i++) {
     int16_t gz = readRawGyroZ();
     if (!Wire.getWireTimeoutFlag()) {
       sum += gz;
@@ -163,13 +154,13 @@ void initMPU() {
     gyroZOffset = (float)sum / validSamples;
     Serial.println(F("MPU6050 Ready!"));
   } else {
-    mpuConnected = false; // Disable if I2C failed during calibration
+    mpuConnected = false;
   }
 }
 
 int16_t readRawGyroZ() {
   Wire.beginTransmission(MPU_ADDR);
-  Wire.write(0x47); // GYRO_ZOUT_H register
+  Wire.write(0x47); // GYRO_ZOUT_H (Z-axis stays vertical when X is backward)
   if (Wire.endTransmission(false) != 0) return 0;
 
   Wire.requestFrom(MPU_ADDR, (uint8_t)2);
@@ -188,17 +179,15 @@ void updateGyro() {
 
   int16_t rawZ = readRawGyroZ();
 
-  // If disconnected mid-run, gracefully disable timeout flag without crashing
   if (Wire.getWireTimeoutFlag()) {
     Wire.clearWireTimeoutFlag();
     return;
   }
 
-  // Convert raw value to degrees/sec (default +-250 deg/s sensitivity = 131.0)
   float gyroZRate = (rawZ - gyroZOffset) / 131.0;
 
-  // Ignore tiny sensor noise when stationary
-  if (abs(gyroZRate) > 0.5) {
+  // Slightly higher noise floor (0.8 deg/s) prevents stationary drift buildup
+  if (abs(gyroZRate) > 0.8) {
     currentYaw += gyroZRate * dt;
   }
 }
@@ -215,25 +204,33 @@ void parseCommand(char* data) {
 void driveRobot() {
   int finalSteering = 0;
 
-  // Apply Expo + Sensitivity only when steering outside deadzone
+  // Apply Expo + Sensitivity when steering outside deadzone
   if (abs(currentSteering) > DEADZONE) {
     float normSteer = currentSteering / 255.0;
     float curvedSteer = (1.0 - STEERING_EXPO) * normSteer + STEERING_EXPO * (normSteer * normSteer * normSteer);
     finalSteering = (int)(curvedSteer * 255.0 * STEERING_SENSITIVITY);
   }
 
-  // Apply Gyro Heading-Hold when driving straight
+  // Gyro Heading-Hold when driving straight
   if (mpuConnected) {
-    if (abs(currentSteering) <= DEADZONE && abs(currentThrottle) > DEADZONE) {
+    bool drivingStraight = (abs(currentSteering) <= DEADZONE && abs(currentThrottle) > DEADZONE);
+
+    if (drivingStraight) {
+      // Lock fresh heading at the exact moment straight driving starts
+      if (!wasDrivingStraight) {
+        targetYaw = currentYaw;
+        wasDrivingStraight = true;
+      }
+
       float error = targetYaw - currentYaw;
       int directionSign = (currentThrottle > 0) ? 1 : -1;
-      finalSteering = constrain((int)(error * GYRO_KP * directionSign), -100, 100);
+      finalSteering = constrain((int)(error * GYRO_KP * directionSign), -80, 80);
     } else {
+      wasDrivingStraight = false;
       targetYaw = currentYaw;
     }
   }
 
-  // Arcade drive mixing
   int leftSpeed  = constrain(currentThrottle + finalSteering, -255, 255);
   int rightSpeed = constrain(currentThrottle - finalSteering, -255, 255);
 
