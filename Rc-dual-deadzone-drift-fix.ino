@@ -30,10 +30,18 @@ const uint8_t RIGHT_MAX_PWM = 255;
 
 // --- STEERING SENSITIVITY SETTINGS ---
 // Scales maximum turn speed (0.4 = 40% max turn power, 1.0 = 100% full spin)
-const float STEERING_SENSITIVITY = 0.50;
+//const float STEERING_SENSITIVITY = 0.50;
 
 // Softens small stick movements (0.0 = linear, 0.5 = gentle center, 0.8 = very soft)
-const float STEERING_EXPO = 0.50;
+//const float STEERING_EXPO = 0.50;
+
+// --- STEERING SENSITIVITY SETTINGS ---
+// Lowered from 0.50 to 0.35 for a gentler max turn rate
+const float STEERING_SENSITIVITY = 0.35;
+
+// Raised from 0.50 to 0.60 for even finer control near the center of the stick
+const float STEERING_EXPO = 0.60;
+
 
 // --- MPU6050 DRIFT CORRECTION SETTINGS ---
 const uint8_t MPU_ADDR = 0x68;
