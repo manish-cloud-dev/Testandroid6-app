@@ -32,7 +32,7 @@ const uint8_t RIGHT_MAX_PWM = 255;
 const float MAX_TURN_RATE = 150.0; // Max degrees/sec at full stick (tune 100 - 200)
 const float STEERING_EXPO = 0.25;  // Expo curve for smooth center control
 const float RATE_KP       = -0.8;  // Rate feedback gain (same sign as GYRO_KP)
-const float RATE_FF       = 0.42;  // Feedforward base PWM boost for instant response
+const float RATE_FF       = 0.48;  // Feedforward base PWM boost (bumped slightly for crisp breakaway)
 
 // --- MPU6050 DRIFT CORRECTION SETTINGS ---
 const uint8_t MPU_ADDR = 0x68;
@@ -44,7 +44,7 @@ float targetYaw = 0.0;
 unsigned long lastGyroTime = 0;
 bool wasDrivingStraight = false;
 
-// NEGATIVE value fixes the spinning-in-circles feedback loop
+// NEGATIVE value matches inverted Z-axis polarity
 const float GYRO_KP = -2.5;
 // -----------------------------------------
 
@@ -186,7 +186,7 @@ void updateGyro() {
 
   gyroZRate = (rawZ - gyroZOffset) / 131.0;
 
-  // Slightly higher noise floor (0.8 deg/s) prevents stationary drift buildup
+  // Noise floor (0.8 deg/s) prevents stationary drift buildup
   if (abs(gyroZRate) > 0.8) {
     currentYaw += gyroZRate * dt;
   } else {
@@ -213,11 +213,10 @@ void driveRobot() {
     float curvedSteer = (1.0 - STEERING_EXPO) * normSteer + STEERING_EXPO * (normSteer * normSteer * normSteer);
 
     if (mpuConnected) {
-      // Target rotation speed in degrees/sec
-      // NOTE: If turning spins out or fights your stick, add a minus sign: -curvedSteer
-      float targetRate = curvedSteer * MAX_TURN_RATE;
+      // Negated targetRate matches inverted MPU6050 Z-axis polarity
+      float targetRate = -curvedSteer * MAX_TURN_RATE;
 
-      // Feedforward gives immediate response + P-term equalizes left/right speed
+      // Feedforward gives immediate breakaway + P-term equalizes left/right turn speed
       float ffOutput = curvedSteer * 255.0 * RATE_FF;
       float rateError = targetRate - gyroZRate;
       float rateCorrection = rateError * RATE_KP;
