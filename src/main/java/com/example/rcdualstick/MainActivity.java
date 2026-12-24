@@ -363,17 +363,25 @@ public class MainActivity extends Activity {
         long now = System.currentTimeMillis();
         if (!immediate && now - lastDriveSendMs < 40) return;
         lastDriveSendMs = now;
-        sendRaw("<" + throttle + "," + steering + ">\\n");
+        //sendRaw("<" + throttle + "," + steering + ">\\n");
+        sendRaw("<" + throttle + "," + steering + ">\n");
+
     }
 
     // Reserved formats; current Arduino sketch ignores these.
     private void sendButton(int id, boolean on) {
-        sendRaw("!B" + id + ":" + (on ? "1" : "0") + "\\n");
+       // sendRaw("!B" + id + ":" + (on ? "1" : "0") + "\\n");
+        sendRaw("!B" + id + ":" + (on ? "1" : "0") + "\n");
+
+
     }
 
     private void sendCameraPan(int value) {
         if (!cameraEnabled) value = 0;
-        sendRaw("!P:" + value + "\\n");
+       // sendRaw("!P:" + value + "\\n");
+       sendRaw("!P:" + value + "\n");
+
+        
     }
 
     private void sendRaw(String data) {
