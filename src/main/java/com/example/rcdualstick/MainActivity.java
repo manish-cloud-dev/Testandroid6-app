@@ -9,34 +9,23 @@ import android.bluetooth.BluetoothSocket;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
@@ -96,7 +85,6 @@ public class MainActivity extends Activity {
         root.setPadding(dp(8), dp(6), dp(8), dp(6));
         root.setBackgroundColor(Color.rgb(15, 23, 42));
 
-        // Top row: connection status and compact circular accessory buttons.
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setBackgroundColor(Color.rgb(30, 41, 59));
@@ -171,7 +159,6 @@ public class MainActivity extends Activity {
         root.addView(axesText,
                 new LinearLayout.LayoutParams(-1, dp(26)));
 
-        // Main row: throttle pad | camera panel | steering pad.
         LinearLayout main = new LinearLayout(this);
         main.setGravity(Gravity.CENTER);
         root.addView(main,
@@ -198,7 +185,6 @@ public class MainActivity extends Activity {
         cameraParams.rightMargin = dp(3);
         main.addView(cameraPanel, cameraParams);
 
-        // Editable ESP32-CAM URL and stream start button.
         LinearLayout urlRow = new LinearLayout(this);
         urlRow.setGravity(Gravity.CENTER_VERTICAL);
 
@@ -227,11 +213,11 @@ public class MainActivity extends Activity {
 
         cameraView = new MjpegView(this);
         cameraView.setBackgroundColor(Color.BLACK);
-        cameraView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        cameraView.setScaleType(
+                android.widget.ImageView.ScaleType.FIT_CENTER);
         cameraPanel.addView(cameraView,
                 new LinearLayout.LayoutParams(-1, 0, 1));
 
-        // Pan control is disabled until its switch is enabled.
         LinearLayout panRow = new LinearLayout(this);
         panRow.setGravity(Gravity.CENTER_VERTICAL);
 
@@ -431,9 +417,12 @@ public class MainActivity extends Activity {
             outStream = null;
         }
 
-        statusText.setText("● Disconnected");
-        statusText.setTextColor(Color.RED);
+        if (statusText != null) {
+            statusText.setText("● Disconnected");
+            statusText.setTextColor(Color.RED);
+        }
     }
+
     // Sends drive packets at approximately 25 Hz.
     private void sendDrive(boolean immediate) {
         if (!connected) {
@@ -493,222 +482,5 @@ public class MainActivity extends Activity {
 
         disconnectBluetooth();
         super.onDestroy();
-    }
-
-    private static class AxisPad extends View {
-        interface Listener {
-            void changed(int value);
-        }
-
-        private final boolean vertical;
-        private final Listener listener;
-        private final Paint card = new Paint(3);
-        private final Paint track = new Paint(3);
-        private final Paint thumb = new Paint(3);
-        private final Paint text = new Paint(3);
-        private float pos = 0;
-
-        AxisPad(Activity activity, boolean vertical, Listener listener) {
-            super(activity);
-            this.vertical = vertical;
-            this.listener = listener;
-
-            card.setColor(Color.rgb(30, 41, 59));
-            track.setColor(Color.rgb(15, 23, 42));
-            thumb.setColor(Color.rgb(6, 182, 212));
-            text.setColor(Color.WHITE);
-            text.setTextSize(
-                    13 * getResources().getDisplayMetrics().density);
-            text.setTextAlign(Paint.Align.CENTER);
-        }
-
-        void reset() {
-            pos = 0;
-            invalidate();
-            listener.changed(0);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            float width = getWidth();
-            float height = getHeight();
-            float cx = width / 2;
-            float cy = height / 2;
-
-            canvas.drawRoundRect(
-                    new RectF(0, 0, width, height),
-                    22, 22, card);
-
-            if (vertical) {
-                float trackHeight = height * 0.68f;
-
-                canvas.drawRoundRect(
-                        new RectF(
-                                cx - 20,
-                                cy - trackHeight / 2,
-                                cx + 20,
-                                cy + trackHeight / 2),
-                        20, 20, track);
-
-                canvas.drawText("FORWARD +", cx, 20, text);
-                canvas.drawText("REVERSE -", cx, height - 7, text);
-
-                float travel = Math.max(1, trackHeight / 2 - 24);
-                canvas.drawCircle(cx, cy - pos * travel, 24, thumb);
-            } else {
-                float trackWidth = width * 0.70f;
-
-                canvas.drawRoundRect(
-                        new RectF(
-                                cx - trackWidth / 2,
-                                cy - 17,
-                                cx + trackWidth / 2,
-                                cy + 17),
-                        17, 17, track);
-
-                canvas.drawText("LEFT -", 36, cy - 24, text);
-                canvas.drawText("RIGHT +", width - 36, cy - 24, text);
-
-                float travel = Math.max(1, trackWidth / 2 - 24);
-                canvas.drawCircle(
-                        cx + pos * travel, cy, 24, thumb);
-            }
-        }
-
-        @Override
-        public boolean onTouchEvent(MotionEvent event) {
-            if (!isEnabled()) {
-                return true;
-            }
-
-            int action = event.getActionMasked();
-
-            if (action == MotionEvent.ACTION_DOWN ||
-                    action == MotionEvent.ACTION_MOVE) {
-                if (vertical) {
-                    float travel = Math.max(
-                            1, getHeight() * 0.34f - 24);
-                    pos = (getHeight() / 2f - event.getY()) / travel;
-                } else {
-                    float travel = Math.max(
-                            1, getWidth() * 0.35f - 24);
-                    pos = (event.getX() - getWidth() / 2f) / travel;
-                }
-
-                pos = Math.max(-1, Math.min(1, pos));
-                invalidate();
-                listener.changed(Math.round(pos * 255));
-                return true;
-            }
-
-            if (action == MotionEvent.ACTION_UP ||
-                    action == MotionEvent.ACTION_CANCEL) {
-                pos = 0;
-                invalidate();
-                listener.changed(0);
-                return true;
-            }
-
-            return true;
-        }
-    }
-
-    private static class MjpegView extends ImageView {
-        private volatile boolean running;
-        private volatile HttpURLConnection connection;
-        private Thread worker;
-        private final Handler ui =
-                new Handler(Looper.getMainLooper());
-
-        MjpegView(Activity activity) {
-            super(activity);
-        }
-
-        void startStream(String address) {
-            stopStream();
-            running = true;
-
-            worker = new Thread(() -> {
-                while (running) {
-                    try {
-                        connection = (HttpURLConnection)
-                                new URL(address).openConnection();
-                        connection.setConnectTimeout(5000);
-                        connection.setReadTimeout(10000);
-                        connection.setUseCaches(false);
-                        connection.connect();
-
-                        BufferedInputStream in =
-                                new BufferedInputStream(
-                                        connection.getInputStream());
-                        ByteArrayOutputStream frame =
-                                new ByteArrayOutputStream();
-
-                        boolean readingFrame = false;
-                        int previous = -1;
-                        int current;
-
-                        while (running &&
-                                (current = in.read()) != -1) {
-                            if (!readingFrame) {
-                                if (previous == 0xFF &&
-                                        current == 0xD8) {
-                                    frame.reset();
-                                    frame.write(0xFF);
-                                    frame.write(0xD8);
-                                    readingFrame = true;
-                                }
-                            } else {
-                                frame.write(current);
-
-                                if (previous == 0xFF &&
-                                        current == 0xD9) {
-                                    byte[] bytes = frame.toByteArray();
-                                    Bitmap bitmap =
-                                            BitmapFactory.decodeByteArray(
-                                                    bytes, 0, bytes.length);
-
-                                    if (bitmap != null) {
-                                        ui.post(() ->
-                                                setImageBitmap(bitmap));
-                                    }
-
-                                    readingFrame = false;
-                                }
-                            }
-
-                            previous = current;
-                        }
-
-                        in.close();
-                    } catch (Exception ignored) {
-                        try {
-                            Thread.sleep(1500);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                        }
-                    } finally {
-                        if (connection != null) {
-                            connection.disconnect();
-                            connection = null;
-                        }
-                    }
-                }
-            });
-
-            worker.start();
-        }
-
-        void stopStream() {
-            running = false;
-
-            if (connection != null) {
-                connection.disconnect();
-            }
-
-            if (worker != null) {
-                worker.interrupt();
-            }
-        }
     }
 }
