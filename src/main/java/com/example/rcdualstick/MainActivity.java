@@ -554,8 +554,7 @@ public class MainActivity extends Activity {
                 canvas.drawText("REVERSE -", cx, height - 7, text);
 
                 float travel = Math.max(1, trackHeight / 2 - 24);
-                canvas.drawCircle(
-                        cx - pos * travel, cy, 24, thumb);
+                canvas.drawCircle(cx, cy - pos * travel, 24, thumb);
             } else {
                 float trackWidth = width * 0.70f;
 
