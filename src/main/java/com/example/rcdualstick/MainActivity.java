@@ -7,311 +7,480 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothSocket;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.RectF;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
 public class MainActivity extends Activity {
+    private static final UUID SPP_UUID =
+            UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
+    private static final String PREFS = "rc_settings";
+    private static final String URL_KEY = "camera_url";
 
-    private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private BluetoothAdapter btAdapter;
     private BluetoothSocket btSocket;
     private OutputStream outStream;
-    private boolean isConnected = false;
+    private volatile boolean connected = false;
 
     private TextView statusText;
-    private TextView telemetryText;
-    private Button connectBtn;
+    private TextView axesText;
+    private EditText urlInput;
+    private MjpegView cameraView;
+    private AxisPad cameraPad;
+    private Switch cameraSwitch;
 
-    private int throttleVal = 0; // -255 (Backward) to +255 (Forward)
-    private int steeringVal = 0; // -255 (Left) to +255 (Right)
-    private long lastSendTime = 0;
+    private volatile int throttle = 0;
+    private volatile int steering = 0;
+    private volatile boolean cameraEnabled = false;
+    private long lastDriveSendMs = 0;
+    private final Object writeLock = new Object();
 
     @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-
-        // Request Android 6.0 Location permission required for Bluetooth discovery/access
-        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION}, 101);
-        }
-
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
         btAdapter = BluetoothAdapter.getDefaultAdapter();
-        buildUI();
+        requestBtPermissionIfNeeded();
+        buildUi();
     }
 
-    private void buildUI() {
+    private void requestBtPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 31 &&
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 101);
+        } else if (Build.VERSION.SDK_INT >= 23 &&
+                Build.VERSION.SDK_INT < 31 &&
+                checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{Manifest.permission.ACCESS_COARSE_LOCATION}, 102);
+        }
+    }
+
+    private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#0F172A")); // Dark slate background
-        root.setPadding(32, 24, 32, 24);
+        root.setPadding(dp(8), dp(6), dp(8), dp(6));
+        root.setBackgroundColor(Color.rgb(15, 23, 42));
 
-        // --- TOP STATUS BAR ---
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(Color.parseColor("#1E293B"));
-        topBar.setPadding(24, 16, 24, 16);
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setBackgroundColor(Color.rgb(30, 41, 59));
 
         statusText = new TextView(this);
         statusText.setText("● Disconnected");
-        statusText.setTextColor(Color.parseColor("#F87171"));
-        statusText.setTextSize(16);
-        statusText.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        statusText.setTextColor(Color.RED);
+        statusText.setTextSize(12);
+        top.addView(statusText,
+                new LinearLayout.LayoutParams(0, dp(44), 1));
 
-        telemetryText = new TextView(this);
-        telemetryText.setText("THR: 0   |   STR: 0");
-        telemetryText.setTextColor(Color.parseColor("#38BDF8"));
-        telemetryText.setTextSize(18);
-        telemetryText.setGravity(Gravity.CENTER);
-        telemetryText.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.5f));
-
-        connectBtn = new Button(this);
-        connectBtn.setText("Connect HC-05");
-        connectBtn.setBackgroundColor(Color.parseColor("#06B6D4"));
-        connectBtn.setTextColor(Color.WHITE);
-        connectBtn.setPadding(32, 12, 32, 12);
-        connectBtn.setOnClickListener(v -> {
-            if (isConnected) {
+        Button connect = new Button(this);
+        connect.setText("BT");
+        connect.setTextSize(11);
+        connect.setOnClickListener(v -> {
+            if (connected) {
                 disconnectBluetooth();
             } else {
-                showPairedDevicesDialog();
+                showPairedDevices();
             }
         });
+        top.addView(connect,
+                new LinearLayout.LayoutParams(dp(52), dp(44)));
 
-        topBar.addView(statusText);
-        topBar.addView(telemetryText);
-        topBar.addView(connectBtn);
-        root.addView(topBar);
+        View spacer = new View(this);
+        top.addView(spacer,
+                new LinearLayout.LayoutParams(dp(6), 1));
 
-        // --- DUAL 2-WAY PAD AREA ---
-        LinearLayout padsContainer = new LinearLayout(this);
-        padsContainer.setOrientation(LinearLayout.HORIZONTAL);
-        padsContainer.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams containerParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        containerParams.topMargin = 24;
-        padsContainer.setLayoutParams(containerParams);
+        TextView led = makeRoundButton("●", "LED toggle");
+        TextView horn = makeRoundButton("♪", "Horn");
+        TextView future3 = makeRoundButton("3", "Reserved button 3");
+        TextView future4 = makeRoundButton("4", "Reserved button 4");
 
-        // Left Thumb: Vertical 2-Way Pad (Forward / Backward Speed)
-        TwoWayPadView leftPad = new TwoWayPadView(this, true, val -> {
-            throttleVal = val;
-            sendControlPacket(val == 0);
+        led.setOnClickListener(v -> {
+            boolean on = !Boolean.TRUE.equals(led.getTag());
+            led.setTag(on);
+            led.setTextColor(on ? Color.YELLOW : Color.WHITE);
+            sendButton(1, on);
         });
-        LinearLayout.LayoutParams leftParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-        leftParams.rightMargin = 24;
-        leftPad.setLayoutParams(leftParams);
 
-        // Right Thumb: Horizontal 2-Way Pad (Left / Right Steering)
-        TwoWayPadView rightPad = new TwoWayPadView(this, false, val -> {
-            steeringVal = val;
-            sendControlPacket(val == 0);
+        horn.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+
+            if (action == MotionEvent.ACTION_DOWN) {
+                horn.setTextColor(Color.rgb(6, 182, 212));
+                sendButton(2, true);
+                return true;
+            } else if (action == MotionEvent.ACTION_UP ||
+                    action == MotionEvent.ACTION_CANCEL) {
+                horn.setTextColor(Color.WHITE);
+                sendButton(2, false);
+                return true;
+            }
+
+            return true;
         });
-        LinearLayout.LayoutParams rightParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-        rightParams.leftMargin = 24;
-        rightPad.setLayoutParams(rightParams);
 
-        padsContainer.addView(leftPad);
-        padsContainer.addView(rightPad);
-        root.addView(padsContainer);
+        future3.setOnClickListener(v -> sendButton(3, true));
+        future4.setOnClickListener(v -> sendButton(4, true));
+
+        top.addView(led);
+        top.addView(horn);
+        top.addView(future3);
+        top.addView(future4);
+        root.addView(top);
+
+        axesText = new TextView(this);
+        axesText.setText("THR: 0    STR: 0");
+        axesText.setTextColor(Color.CYAN);
+        axesText.setTextSize(12);
+        axesText.setGravity(Gravity.CENTER);
+        root.addView(axesText,
+                new LinearLayout.LayoutParams(-1, dp(26)));
+
+        LinearLayout main = new LinearLayout(this);
+        main.setGravity(Gravity.CENTER);
+        root.addView(main,
+                new LinearLayout.LayoutParams(-1, 0, 1));
+
+        AxisPad throttlePad = new AxisPad(this, true, value -> {
+            throttle = value;
+            updateAxes();
+            sendDrive(value == 0);
+        });
+
+        LinearLayout.LayoutParams leftParams =
+                new LinearLayout.LayoutParams(0, -1, 0.85f);
+        leftParams.rightMargin = dp(5);
+        main.addView(throttlePad, leftParams);
+
+        LinearLayout cameraPanel = new LinearLayout(this);
+        cameraPanel.setOrientation(LinearLayout.VERTICAL);
+        cameraPanel.setGravity(Gravity.CENTER);
+
+        LinearLayout.LayoutParams cameraParams =
+                new LinearLayout.LayoutParams(0, -1, 1.5f);
+        cameraParams.leftMargin = dp(3);
+        cameraParams.rightMargin = dp(3);
+        main.addView(cameraPanel, cameraParams);
+
+        LinearLayout urlRow = new LinearLayout(this);
+        urlRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        urlInput = new EditText(this);
+        urlInput.setSingleLine(true);
+        urlInput.setTextSize(12);
+        urlInput.setHint("ESP32-CAM URL");
+        urlInput.setInputType(
+                android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+
+        SharedPreferences prefs =
+                getSharedPreferences(PREFS, MODE_PRIVATE);
+        urlInput.setText(prefs.getString(URL_KEY, ""));
+
+        urlRow.addView(urlInput,
+                new LinearLayout.LayoutParams(0, dp(46), 1));
+
+        Button streamButton = new Button(this);
+        streamButton.setText("Start");
+        streamButton.setTextSize(11);
+        streamButton.setOnClickListener(v -> startCameraFromField());
+        urlRow.addView(streamButton);
+
+        cameraPanel.addView(urlRow);
+
+        cameraView = new MjpegView(this);
+        cameraView.setBackgroundColor(Color.BLACK);
+        cameraView.setScaleType(
+                android.widget.ImageView.ScaleType.FIT_CENTER);
+        cameraPanel.addView(cameraView,
+                new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout panRow = new LinearLayout(this);
+        panRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        cameraSwitch = new Switch(this);
+        cameraSwitch.setText("Pan");
+        cameraSwitch.setTextColor(Color.WHITE);
+        cameraSwitch.setTextSize(12);
+        cameraSwitch.setChecked(false);
+        panRow.addView(cameraSwitch);
+
+        cameraPad = new AxisPad(this, false, value -> {
+            if (cameraEnabled) {
+                sendCameraPan(value);
+            }
+        });
+        cameraPad.setEnabled(false);
+        panRow.addView(cameraPad,
+                new LinearLayout.LayoutParams(0, dp(58), 1));
+
+        cameraSwitch.setOnCheckedChangeListener((button, enabled) -> {
+            cameraEnabled = enabled;
+            cameraPad.setEnabled(enabled);
+            cameraPad.reset();
+            sendCameraPan(0);
+        });
+
+        cameraPanel.addView(panRow);
+
+        AxisPad steeringPad = new AxisPad(this, false, value -> {
+            steering = value;
+            updateAxes();
+            sendDrive(value == 0);
+        });
+
+        LinearLayout.LayoutParams rightParams =
+                new LinearLayout.LayoutParams(0, -1, 0.85f);
+        rightParams.leftMargin = dp(5);
+        main.addView(steeringPad, rightParams);
 
         setContentView(root);
     }
 
-    private void showPairedDevicesDialog() {
+    private TextView makeRoundButton(String symbol, String description) {
+        TextView button = new TextView(this);
+        button.setText(symbol);
+        button.setTextColor(Color.WHITE);
+        button.setTextSize(18);
+        button.setGravity(Gravity.CENTER);
+        button.setContentDescription(description);
+        button.setFocusable(true);
+        button.setBackground(
+                roundButtonBackground(Color.rgb(51, 65, 85)));
+
+        LinearLayout.LayoutParams params =
+                new LinearLayout.LayoutParams(dp(42), dp(42));
+        params.leftMargin = dp(3);
+        params.rightMargin = dp(3);
+        button.setLayoutParams(params);
+
+        return button;
+    }
+
+    private GradientDrawable roundButtonBackground(int color) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setShape(GradientDrawable.OVAL);
+        shape.setColor(color);
+        shape.setStroke(dp(1), Color.rgb(100, 116, 139));
+        return shape;
+    }
+
+    private void startCameraFromField() {
+        String streamUrl = urlInput.getText().toString().trim();
+
+        if (streamUrl.isEmpty()) {
+            toast("Enter the ESP32-CAM stream URL");
+            return;
+        }
+
+        try {
+            new URL(streamUrl);
+        } catch (Exception e) {
+            toast("Enter a valid URL, including http:// or https://");
+            return;
+        }
+
+        InputMethodManager imm = (InputMethodManager)
+                getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.hideSoftInputFromWindow(urlInput.getWindowToken(), 0);
+        }
+
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putString(URL_KEY, streamUrl)
+                .apply();
+
+        cameraView.startStream(streamUrl);
+    }
+
+    private void updateAxes() {
+        axesText.setText("THR: " + throttle + "    STR: " + steering);
+    }
+
+    private void showPairedDevices() {
         if (btAdapter == null) {
-            Toast.makeText(this, "Bluetooth not supported", Toast.LENGTH_SHORT).show();
+            toast("Bluetooth not supported");
             return;
         }
+
+        if (Build.VERSION.SDK_INT >= 31 &&
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestBtPermissionIfNeeded();
+            toast("Grant Bluetooth permission, then tap Connect again");
+            return;
+        }
+
         if (!btAdapter.isEnabled()) {
-            Toast.makeText(this, "Please enable Bluetooth in Android Settings first", Toast.LENGTH_LONG).show();
+            toast("Enable Bluetooth in Android settings");
             return;
         }
 
-        Set<BluetoothDevice> pairedDevices = btAdapter.getBondedDevices();
-        if (pairedDevices == null || pairedDevices.isEmpty()) {
-            Toast.makeText(this, "No paired devices found. Pair HC-05 in Android Bluetooth settings (PIN: 1234).", Toast.LENGTH_LONG).show();
+        Set<BluetoothDevice> paired = btAdapter.getBondedDevices();
+        if (paired == null || paired.isEmpty()) {
+            toast("Pair the HC-05 in Android Bluetooth settings first");
             return;
         }
 
-        List<BluetoothDevice> deviceList = new ArrayList<>(pairedDevices);
-        String[] deviceNames = new String[deviceList.size()];
-        for (int i = 0; i < deviceList.size(); i++) {
-            deviceNames[i] = deviceList.get(i).getName() + "\n" + deviceList.get(i).getAddress();
+        List<BluetoothDevice> devices = new ArrayList<>(paired);
+        String[] names = new String[devices.size()];
+
+        for (int i = 0; i < devices.size(); i++) {
+            names[i] = devices.get(i).getName()
+                    + "\n" + devices.get(i).getAddress();
         }
 
         new AlertDialog.Builder(this)
-                .setTitle("Select HC-05 Module")
-                .setItems(deviceNames, (dialog, which) -> connectToDevice(deviceList.get(which)))
+                .setTitle("Select paired device")
+                .setItems(names,
+                        (dialog, which) -> connect(devices.get(which)))
                 .show();
     }
 
-    private void connectToDevice(BluetoothDevice device) {
+    private void connect(BluetoothDevice device) {
         statusText.setText("● Connecting...");
-        statusText.setTextColor(Color.parseColor("#FBBF24"));
+        statusText.setTextColor(Color.YELLOW);
 
         new Thread(() -> {
+            BluetoothSocket socket = null;
+
             try {
-                btSocket = device.createRfcommSocketToServiceRecord(SPP_UUID);
-                btSocket.connect();
-                outStream = btSocket.getOutputStream();
-                isConnected = true;
+                socket = device.createRfcommSocketToServiceRecord(SPP_UUID);
+                socket.connect();
+
+                OutputStream stream = socket.getOutputStream();
+                BluetoothSocket connectedSocket = socket;
 
                 runOnUiThread(() -> {
-                    statusText.setText("● Connected: " + device.getName());
-                    statusText.setTextColor(Color.parseColor("#34D399"));
-                    connectBtn.setText("Disconnect");
-                    connectBtn.setBackgroundColor(Color.parseColor("#EF4444"));
+                    btSocket = connectedSocket;
+                    outStream = stream;
+                    connected = true;
+                    statusText.setText(
+                            "● Connected: " + device.getName());
+                    statusText.setTextColor(Color.GREEN);
+                    sendDrive(true);
                 });
-            } catch (IOException e) {
-                isConnected = false;
+            } catch (Exception e) {
+                if (socket != null) {
+                    try {
+                        socket.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+
                 runOnUiThread(() -> {
-                    statusText.setText("● Connection Failed");
-                    statusText.setTextColor(Color.parseColor("#F87171"));
-                    Toast.makeText(this, "Failed to connect: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                    connected = false;
+                    statusText.setText("● Connection failed");
+                    statusText.setTextColor(Color.RED);
+                    toast("Could not connect to HC-05");
                 });
             }
         }).start();
     }
 
     private void disconnectBluetooth() {
-        isConnected = false;
-        try {
-            if (btSocket != null) btSocket.close();
-        } catch (IOException ignored) {}
-        statusText.setText("● Disconnected");
-        statusText.setTextColor(Color.parseColor("#F87171"));
-        connectBtn.setText("Connect HC-05");
-        connectBtn.setBackgroundColor(Color.parseColor("#06B6D4"));
+        connected = false;
+
+        synchronized (writeLock) {
+            try {
+                if (btSocket != null) {
+                    btSocket.close();
+                }
+            } catch (IOException ignored) {
+            }
+
+            btSocket = null;
+            outStream = null;
+        }
+
+        if (statusText != null) {
+            statusText.setText("● Disconnected");
+            statusText.setTextColor(Color.RED);
+        }
     }
 
-    private void sendControlPacket(boolean forceImmediate) {
-        telemetryText.setText(String.format("THR: %d   |   STR: %d", throttleVal, steeringVal));
-
-        if (!isConnected || outStream == null) return;
+    // Sends drive packets at approximately 25 Hz.
+    private void sendDrive(boolean immediate) {
+        if (!connected) {
+            return;
+        }
 
         long now = System.currentTimeMillis();
-        // Throttle updates to ~25Hz (every 40ms) unless returning to 0 (immediate stop)
-        if (!forceImmediate && (now - lastSendTime < 40)) return;
-        lastSendTime = now;
-
-        String packet = "<" + throttleVal + "," + steeringVal + ">\n";
-        try {
-            outStream.write(packet.getBytes());
-        } catch (IOException e) {
-            runOnUiThread(this::disconnectBluetooth);
+        if (!immediate && now - lastDriveSendMs < 40) {
+            return;
         }
+
+        lastDriveSendMs = now;
+        sendRaw("<" + throttle + "," + steering + ">\n");
+    }
+
+    private void sendButton(int id, boolean on) {
+        sendRaw("!B" + id + ":" + (on ? "1" : "0") + "\n");
+    }
+
+    private void sendCameraPan(int value) {
+        if (!cameraEnabled) {
+            value = 0;
+        }
+
+        sendRaw("!P:" + value + "\n");
+    }
+
+    private void sendRaw(String data) {
+        if (!connected || outStream == null) {
+            return;
+        }
+
+        synchronized (writeLock) {
+            try {
+                outStream.write(data.getBytes("US-ASCII"));
+                outStream.flush();
+            } catch (IOException e) {
+                runOnUiThread(this::disconnectBluetooth);
+            }
+        }
+    }
+
+    private void toast(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private int dp(float value) {
+        return (int) (value
+                * getResources().getDisplayMetrics().density + 0.5f);
     }
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
-        disconnectBluetooth();
-    }
-
-    // --- CUSTOM 2-WAY ROCKER PAD VIEW ---
-    private static class TwoWayPadView extends View {
-        interface OnAxisChangedListener {
-            void onChanged(int value); // -255 to +255
+        if (cameraView != null) {
+            cameraView.stopStream();
         }
 
-        private final boolean isVertical;
-        private final OnAxisChangedListener listener;
-        private float normalizedPos = 0f; // -1.0 to +1.0
-
-        private final Paint cardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-        public TwoWayPadView(Context context, boolean isVertical, OnAxisChangedListener listener) {
-            super(context);
-            this.isVertical = isVertical;
-            this.listener = listener;
-
-            cardPaint.setColor(Color.parseColor("#1E293B"));
-            trackPaint.setColor(Color.parseColor("#0F172A"));
-            thumbPaint.setColor(Color.parseColor("#06B6D4"));
-            textPaint.setColor(Color.parseColor("#94A3B8"));
-            textPaint.setTextSize(34f);
-
-textPaint.setTextAlign(Paint.Align.CENTER);
-}
-@Override
-protected void onDraw(Canvas canvas) {
-super.onDraw(canvas);
-float w = getWidth();
-float h = getHeight();
-// Outer rounded card
-canvas.drawRoundRect(new RectF(0, 0, w, h), 36f, 36f, cardPaint);
-float cx = w / 2f;
-float cy = h / 2f;
-if (isVertical) {
-float trackW = 120f;
-float trackH = h * 0.72f;
-float top = cy - trackH / 2f;
-float bottom = cy + trackH / 2f;
-canvas.drawRoundRect(new RectF(cx - trackW / 2f, top, cx + trackW / 2f, bottom), 60f, 60f, trackPaint);
-canvas.drawText("FORWARD (+)", cx, top - 24f, textPaint);
-canvas.drawText("REVERSE (-)", cx, bottom + 48f, textPaint);
-float travel = (trackH / 2f) - 55f;
-float thumbY = cy - (normalizedPos * travel);
-canvas.drawCircle(cx, thumbY, 55f, thumbPaint);
-} else {
-float trackW = w * 0.72f;
-float trackH = 120f;
-float left = cx - trackW / 2f;
-float right = cx + trackW / 2f;
-canvas.drawRoundRect(new RectF(left, cy - trackH / 2f, right, cy + trackH / 2f), 60f, 60f, trackPaint);
-canvas.drawText("LEFT (-)", left + 40f, cy - 85f, textPaint);
-canvas.drawText("RIGHT (+)", right - 40f, cy - 85f, textPaint);
-float travel = (trackW / 2f) - 55f;
-float thumbX = cx + (normalizedPos * travel);
-canvas.drawCircle(thumbX, cy, 55f, thumbPaint);
-}
-}
-@Override
-public boolean onTouchEvent(MotionEvent event) {
-int action = event.getActionMasked();
-if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
-if (isVertical) {
-float trackH = getHeight() * 0.72f;
-float travel = (trackH / 2f) - 55f;
-float dy = (getHeight() / 2f) - event.getY();
-normalizedPos = Math.max(-1f, Math.min(1f, dy / travel));
-} else {
-float trackW = getWidth() * 0.72f;
-float travel = (trackW / 2f) - 55f;
-float dx = event.getX() - (getWidth() / 2f);
-normalizedPos = Math.max(-1f, Math.min(1f, dx / travel));
-}
-invalidate();
-listener.onChanged(Math.round(normalizedPos * 255));
-return true;
-} else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-normalizedPos = 0f;
-invalidate();
-listener.onChanged(0);
-return true;
-}
-return super.onTouchEvent(event);
-}
-}
+        disconnectBluetooth();
+        super.onDestroy();
     }
+}
